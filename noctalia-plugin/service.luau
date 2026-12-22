@@ -149,6 +149,9 @@ local function normalize(raw, now)
     reply = "",
     seq = 0,
     t = 0,
+    speak_t0 = 0,
+    speak_dur = 0,
+    confirm_action = "",
   }
   if type(raw) ~= "table" then
     return s, nil

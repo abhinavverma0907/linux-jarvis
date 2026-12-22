@@ -6,6 +6,12 @@ A voice assistant for my Hyprland desktop, made by [Abhinav Verma](https://githu
 Say "hey Jarvis", ask something, and it answers out loud. It can point at things on the screen and, with
 your permission, click and type.
 
+[![Jarvis tells the time, points at the star button, and asks before closing a window](docs/demo.gif)](docs/demo.mp4)
+
+*[Watch it with sound](docs/demo.mp4). This is a real run using Claude. The questions are spoken by a synthetic voice, and
+the waiting is cut short: pointing at the button took about 3 seconds, and closing the window about 14, including the
+confirmation.*
+
 Speech recognition and the voice run locally. For the thinking you choose:
 
 - [Claude Code](https://claude.com/claude-code) (default), using your own login, with no API key; or

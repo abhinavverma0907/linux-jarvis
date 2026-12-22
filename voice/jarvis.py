@@ -727,7 +727,7 @@ def record_utterance(mic, ev, max_s=30, start_timeout=None, end_silence=None, pa
     end_silence = END_SILENCE if end_silence is None else end_silence
     chunks, floor, spoke, quiet, busy = [], None, False, 0.0, threading.Event()
     if prefix is not None:  # the user already started talking (barge-in)
-        chunks, spoke = [prefix], True
+        chunks, spoke, floor = [prefix], True, 0.004  # no quiet lead-in to measure: use the minimum threshold
     t0 = last_partial = time.time()
     while time.time() - t0 < max_s and not (abort and abort.is_set()):
         x = mic.read(REC_CHUNK)
@@ -949,7 +949,7 @@ class Jarvis:
                     if loud >= min_s:
                         p.kill()
                         print(f"[jarvis] interrupted (mic {rms:.3f})", flush=True)
-                        return np.concatenate(ring).astype(np.float32) / 32768
+                        return np.concatenate(ring)  # raw int16: record_utterance scales it
                 else:
                     loud = max(0.0, loud - REC_CHUNK / RATE / 2)
         print(f"[jarvis] (mic peak while speaking {peak:.3f}, interrupt at {BARGE_LEVEL})", flush=True)
