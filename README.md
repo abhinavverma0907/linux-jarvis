@@ -1,11 +1,15 @@
-# Jarvis
+# linux-jarvis
+
+[![tests](https://github.com/abhinavverma0907/linux-jarvis/actions/workflows/tests.yml/badge.svg)](https://github.com/abhinavverma0907/linux-jarvis/actions/workflows/tests.yml)
 
 A voice assistant for my Hyprland desktop, made by [Abhinav Verma](https://github.com/abhinavverma0907).
 Say "hey Jarvis", ask something, and it answers out loud. It can point at things on the screen and, with
 your permission, click and type.
 
-Speech recognition and the voice run locally. The thinking is done by
-[Claude Code](https://claude.com/claude-code), using your own login, so there is no API key to set up.
+Speech recognition and the voice run locally. For the thinking you choose:
+
+- [Claude Code](https://claude.com/claude-code) (default), using your own login, with no API key; or
+- a **free model**: a local one through [Ollama](https://ollama.com), or any OpenAI-style API with a free tier.
 
 > I built this for my own laptop. It works there, but it is a personal project and has not been tested on
 > many machines.
@@ -29,7 +33,7 @@ mic → openWakeWord → Whisper → instant command | fast model | smart model 
 ## Requirements
 
 - Linux with **Hyprland 0.56 or newer** (it uses the Lua dispatchers) and **PipeWire** with its PulseAudio server
-- [Claude Code](https://claude.com/claude-code), installed and logged in
+- [Claude Code](https://claude.com/claude-code), installed and logged in, **or** a [free model](#free-models)
 - An NVIDIA GPU is recommended. Without one, Whisper falls back to a smaller model on the CPU
 - `grim`, `ffmpeg`, `notify-send`, `gtk-launch`, `pactl`, `wpctl` and `pw-play`
 - `ydotool` for mouse and keyboard control; `brightnessctl` and `playerctl` for those voice commands
@@ -102,6 +106,49 @@ cp -r noctalia-plugin ~/.local/share/noctalia/plugins/jarvis
 Then enable the Jarvis plugin in Noctalia. `noctalia-plugin/tools/fake_state.py` plays through every state
 without the assistant running.
 
+## Free models
+
+Set `JARVIS_BACKEND=api` to use any server with an OpenAI-style API. The default is Ollama on your own machine,
+where nothing you say leaves the computer.
+
+```sh
+OLLAMA_CONTEXT_LENGTH=16384 ollama serve     # the default context is too short for the desktop tools
+ollama pull bonsai-2:9b                      # 3.2 GB
+JARVIS_BACKEND=api voice/.venv/bin/python voice/jarvis.py --text "why is the sky blue?"
+```
+
+If Ollama runs as a system service, set the context length with `sudo systemctl edit ollama` instead.
+
+On my laptop (RTX 5060, 8 GB, shared with Whisper), `bonsai-2:9b` answers questions in about 0.6 seconds and simple desktop
+requests in 1 to 2. It is good at questions and at finding windows, but **not at locating things on the screen**: in my
+test it was close for only 2 of 18 buttons. So with local models, Jarvis describes where something is instead of
+pointing, and you should expect clicks to miss. Claude or a larger model is the better choice for controlling the desktop.
+
+For a hosted API, set the address, a key and a model:
+
+| service | `JARVIS_API_BASE` | notes |
+|---|---|---|
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | e.g. `gemini-3.8-flash`; Google uses free-tier content to improve its products |
+| Groq | `https://api.groq.com/openai/v1` | e.g. `openai/gpt-oss-120b` with `JARVIS_API_VISION=0`; low daily limits |
+| OpenRouter | `https://openrouter.ai/api/v1` | models ending in `:free`; 50 requests a day without buying credit |
+
+These follow the services' documentation from December 2026; I have only tested Ollama myself. One spoken request that uses
+the desktop can take several API requests, so free limits run out faster than you'd expect.
+
+For the service, keep the key out of the unit file. Put the settings in `~/.config/jarvis.env` (`chmod 600` it), which
+the service reads if it exists:
+
+```sh
+JARVIS_BACKEND=api
+JARVIS_API_BASE=https://generativelanguage.googleapis.com/v1beta/openai/
+JARVIS_API_KEY=your-key
+JARVIS_SMART_MODEL=gemini-3.8-flash
+```
+
+Free models get Jarvis's desktop tools but not your other Claude Code tools (calendar, mail, the sandbox). Because smaller
+models make more mistakes, Jarvis asks before **every** click and keystroke with them. `JARVIS_CONFIRM=risky` relaxes
+that to risky actions only.
+
 ## Safety
 
 Jarvis can act on your real desktop, so read this before using it.
@@ -115,21 +162,28 @@ Jarvis can act on your real desktop, so read this before using it.
 
 These checks are pattern matching, **not a sandbox**. Whether a click is risky is partly judged from the reason the
 model gives, so a wrong or manipulated model could get past them: for example, a web page on your screen could
-contain instructions aimed at the assistant. The rules also cover only Jarvis's own desktop tools; other tools
-follow your Claude Code permission settings. Keep an eye on it.
+contain instructions aimed at the assistant. The rules also cover only Jarvis's own desktop tools; Claude's
+other tools follow your Claude Code permission settings. Keep an eye on it.
 
-**What leaves your machine:** audio does not. The text of your requests goes to Claude, except for instant commands.
-A screenshot goes too when you ask about the screen (words like "where", "this" or "window" trigger one) or
-when Claude needs to look before acting.
+**What leaves your machine:** audio does not. With a local model, nothing else does either. Otherwise the text of
+your requests goes to the model's provider, except for instant commands, and a screenshot goes too when you ask about the screen (words like "where", "this" or "window" trigger one) or
+when the model needs to look before acting.
 
 ## Settings
 
-Environment variables; for the service, add `Environment=` lines.
+Environment variables; for the service, put them in `~/.config/jarvis.env`.
 
 | variable | default | meaning |
 |---|---|---|
-| `JARVIS_FAST_MODEL` | `haiku` | model for quick questions |
-| `JARVIS_SMART_MODEL` | your Claude Code default | model for tasks with tools |
+| `JARVIS_BACKEND` | `claude` | `claude`, or `api` for a [free model](#free-models) |
+| `JARVIS_FAST_MODEL` | `haiku`; with `api`, same as the smart model | model for quick questions |
+| `JARVIS_SMART_MODEL` | your Claude Code default; with `api`, `bonsai-2:9b` | model for tasks with tools |
+| `JARVIS_API_BASE` | `http://localhost:11434/v1` | address of the API |
+| `JARVIS_API_KEY` | | its key, if it needs one |
+| `JARVIS_API_VISION` | `1` | `0` if the model can't see images |
+| `JARVIS_API_PARAMS` | | extra request fields as JSON; local models get `{"reasoning_effort": "none"}` |
+| `JARVIS_POINT` | `1`; with a local model, `0` | point at things on the screen |
+| `JARVIS_CONFIRM` | `risky`; with `api`, `all` | which mouse and keyboard actions to ask about |
 | `JARVIS_CLAUDE_ARGS` | | extra `claude` flags, such as `--allowedTools ...` |
 | `JARVIS_TTS` | `kokoro` | `kokoro` or `piper` |
 | `JARVIS_KOKORO_VOICE` | `af_heart` | a voice, or a blend like `af_heart:0.6,af_bella:0.4` |
@@ -149,14 +203,15 @@ gain: a saturated mic hurts recognition badly.
 
 ## More
 
+- [docs/how-it-works.md](docs/how-it-works.md): one request, step by step
+- [docs/troubleshooting.md](docs/troubleshooting.md): when something doesn't work
 - [docs/events.md](docs/events.md): the socket and state file, for writing your own overlay
 - [docs/sandbox.md](docs/sandbox.md): optional separate desktop for web tasks
 
-Tests need no microphone or sound. The panic-stop test kills any Jarvis you have running, so stop it first:
+## Contributing
 
-```sh
-cd voice && JARVIS_QUIET=1 .venv/bin/python -m unittest test_desktop -v
-```
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a bug, run the
+tests and send a change. Please report security problems [privately](SECURITY.md).
 
 ## Licence and credits
 

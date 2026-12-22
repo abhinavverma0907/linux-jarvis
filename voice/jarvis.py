@@ -41,8 +41,10 @@ API_KEY = os.environ.pop("JARVIS_API_KEY", "")  # popped so that no child proces
 API_MODEL = "bonsai-2:9b"  # small enough to share an 8 GB GPU with Whisper; sees images and uses tools
 API_VISION = os.environ.get("JARVIS_API_VISION", "1") != "0"  # 0 for models that can't see images
 # extra request fields as JSON; by default a local model's slow "thinking" is turned off
-API_PARAMS = os.environ.get("JARVIS_API_PARAMS") or (
-    '{"reasoning_effort": "none"}' if re.match(r"https?://(localhost|127\.)", API_BASE) else "{}")
+API_LOCAL = BACKEND == "api" and bool(re.match(r"https?://(localhost|127\.)", API_BASE))
+API_PARAMS = os.environ.get("JARVIS_API_PARAMS") or ('{"reasoning_effort": "none"}' if API_LOCAL else "{}")
+# small local models put the ring in the wrong place, so by default they describe where things are instead
+POINT = os.environ.get("JARVIS_POINT", "0" if API_LOCAL else "1") != "0"
 IDLE_RESET = 300  # seconds idle before a new conversation starts
 END_SILENCE = float(os.environ.get("JARVIS_END_SILENCE", 1.6))  # pause (s) that ends what you are saying
 START_TIMEOUT = float(os.environ.get("JARVIS_START_TIMEOUT", 8))  # wait (s) for you to start talking
@@ -109,6 +111,8 @@ CHILD_ENV = {**os.environ, "JARVIS_CHILD": "1"}  # marks every process --stop ma
 
 SCREEN_WORDS = re.compile(r"\b(where|this|that|screen|click|button|show me|see|look|window|tab|icon|menu)\b", re.I)
 SCREEN_PROMPT = (
+    "{shot} If I ask where something is, describe where it is in one sentence, without coordinates.\n\n"
+) if not POINT else (
     "{shot} If I ask where something is, "
     "answer in one sentence and end with [point X Y label] in that picture's pixels, where label "
     "is 2-4 words naming the thing.\n\n"
@@ -197,6 +201,8 @@ def connect_daemon():
 
 # ---------------------------------------------------------------- feedback / audio out
 def notify(msg):
+    if not shutil.which("notify-send"):
+        return
     subprocess.Popen(["notify-send", "-a", "Jarvis", "-t", "2500", "-h",
                       "string:x-canonical-private-synchronous:jarvis", "Jarvis", msg],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -555,7 +561,7 @@ def ask_model(text, smart=None, image=None):
     tier = SMART if (smart or (smart is None and SMART_WORDS.search(text))) else FAST
     t = time.time()
     reply = tier.ask(_with_context(tier, text), image=image)
-    if tier is FAST and reply and reply.strip().strip(".") == NEED_TOOLS:
+    if tier is FAST and reply and NEED_TOOLS in reply:  # small models like to wrap it in a sentence
         tier = SMART
         reply = tier.ask(_with_context(tier, text))
     print(f"[jarvis] {tier.name} tier {time.time() - t:.1f}s", flush=True)
@@ -889,10 +895,11 @@ class Jarvis:
             ev.emit(state="idle")
             return False
         m = POINT_RE.search(reply)
-        if m:
+        if m and POINT:
             ev.emit(point={"screen": shot[0] if shot else m[1], "x": int(m[2]), "y": int(m[3]),
                            "w": 1280, "h": shot[2] if shot else None, "label": m[4].strip()})
-        spoken = re.sub(r"[*_#`]", "", POINT_RE.sub("", reply))  # strip tags + stray markdown
+        spoken = re.sub(r"\[[^\]]*\d+\s*,?\s+\d+[^\]]*\]", "", POINT_RE.sub("", reply))  # strip tags, also malformed ones
+        spoken = re.sub(r"[*_#`]", "", spoken)  # and stray markdown
         spoken = re.sub(r"\s{2,}", " ", spoken).strip()
         print(f"Jarvis: {spoken}", flush=True)
         ev.emit(reply=spoken)

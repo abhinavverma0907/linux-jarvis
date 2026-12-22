@@ -8,7 +8,8 @@ ExecStart=@JARVIS_DIR@/voice/.venv/bin/python @JARVIS_DIR@/voice/jarvis.py --wak
 Restart=on-failure
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1
-# Environment=JARVIS_KOKORO_VOICE=af_bella
+# optional settings, one NAME=value per line (see README)
+EnvironmentFile=-%h/.config/jarvis.env
 
 [Install]
 WantedBy=graphical-session.target

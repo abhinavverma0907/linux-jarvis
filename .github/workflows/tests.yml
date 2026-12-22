@@ -1,0 +1,22 @@
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # the tests use no audio or speech packages
+      - run: pip install $(grep -E '^(numpy|mcp|requests)==' voice/requirements.txt)
+      - run: python -W ignore -m unittest test_desktop test_api_model -v
+        working-directory: voice
+        env:
+          JARVIS_QUIET: "1"
