@@ -18,6 +18,8 @@ XDG = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 SOCK = Path(os.environ.get("JARVIS_RUNTIME", XDG)) / "jarvis.sock"
 SHOT_W = 1280
 CONFIRM_TIMEOUT = 30
+CONFIRM_ALL = os.environ.get("JARVIS_CONFIRM") == "all"  # ask before every action below, not only risky ones
+INPUT_TOOLS = {"click", "drag", "type_text", "key"}
 
 
 class Refused(Exception):
@@ -287,6 +289,8 @@ def log(tool, args, why, confirmed, result):
 def guarded(tool, args, why, fn, desc, **rules):
     """Safety check, run fn, log, and turn every failure into a readable string for Claude."""
     confirmed = None
+    if CONFIRM_ALL and tool in INPUT_TOOLS:
+        rules["force_confirm"] = True
     try:
         confirmed = check(desc, why=why, **rules)
         result = fn() or "ok"

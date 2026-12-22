@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Jarvis: voice front end for Claude Code.
+"""Jarvis: a voice assistant for Hyprland, thinking with Claude Code or a free model.
 
   jarvis.py --wake          daemon: listen for "hey jarvis" (also accepts hotkey triggers)
   jarvis.py --once          push-to-talk: record one utterance (pokes the daemon if it is running)
-  jarvis.py --text "..."    skip the mic, send text straight to Claude
+  jarvis.py --text "..."    skip the mic, send text straight to the model
   jarvis.py --stt FILE.wav  just transcribe a file (prints latency)
   jarvis.py --yes / --no    answer a pending desktop-action confirmation (hotkeys)
-  jarvis.py --stop          panic stop: kill Claude + any desktop action, go idle
+  jarvis.py --stop          panic stop: kill the model + any desktop action, go idle
 
 UI state goes out as JSON lines on $XDG_RUNTIME_DIR/jarvis.sock and as a snapshot in
 $XDG_RUNTIME_DIR/jarvis/state.json (see README).
@@ -35,7 +35,15 @@ TTS = os.environ.get("JARVIS_TTS", "kokoro")  # kokoro (natural) or piper (fallb
 KOKORO_VOICE = os.environ.get("JARVIS_KOKORO_VOICE", "af_heart")  # blends like "af_heart:0.6,af_bella:0.4" work too
 KOKORO_SPEED = float(os.environ.get("JARVIS_KOKORO_SPEED", 1.0))
 LENGTH_SCALE = float(os.environ.get("JARVIS_LENGTH_SCALE", 1.05))  # Piper speed: >1 = slower, clearer
-IDLE_RESET = 300  # seconds idle before a new Claude conversation starts
+BACKEND = os.environ.get("JARVIS_BACKEND", "claude")  # claude, or api = any OpenAI-style server (Ollama, Gemini, Groq...)
+API_BASE = os.environ.get("JARVIS_API_BASE", "http://localhost:11434/v1")  # default: Ollama on this machine
+API_KEY = os.environ.pop("JARVIS_API_KEY", "")  # popped so that no child process inherits it
+API_MODEL = "bonsai-2:9b"  # small enough to share an 8 GB GPU with Whisper; sees images and uses tools
+API_VISION = os.environ.get("JARVIS_API_VISION", "1") != "0"  # 0 for models that can't see images
+# extra request fields as JSON; by default a local model's slow "thinking" is turned off
+API_PARAMS = os.environ.get("JARVIS_API_PARAMS") or (
+    '{"reasoning_effort": "none"}' if re.match(r"https?://(localhost|127\.)", API_BASE) else "{}")
+IDLE_RESET = 300  # seconds idle before a new conversation starts
 END_SILENCE = float(os.environ.get("JARVIS_END_SILENCE", 1.6))  # pause (s) that ends what you are saying
 START_TIMEOUT = float(os.environ.get("JARVIS_START_TIMEOUT", 8))  # wait (s) for you to start talking
 FOLLOWUP = float(os.environ.get("JARVIS_FOLLOWUP", 8))  # after a reply, listen this long for a follow-up (0 = off)
@@ -75,25 +83,33 @@ def ensure_aec():
         _aec = False
     return _aec
 
-SYSTEM_PROMPT = (
+VOICE_PROMPT = (
     "You are Jarvis, a voice assistant. Your reply is read aloud by a speech synthesiser, so answer "
     "in 1-3 short spoken sentences: no markdown, lists, code blocks, URLs or emoji. Spell out "
-    "symbols and units. You can see and control the user's real desktop with the mcp__desktop tools: prefer "
+    "symbols and units."
+)
+DESKTOP_PROMPT = (
+    " You can see and control the user's real desktop with the {tools}: prefer "
     "window tools (focus_window, open_app, move_window_to_workspace, place_window) over clicking; take a "
-    "screenshot and Read it before acting and again afterwards to check; always give a short `why`; pass "
+    "{screenshot} before acting and again afterwards to check; always give a short `why`; pass "
     "risky=True for anything irreversible or outward-facing (send, post, buy, delete...). If a tool says REFUSED "
-    "or NOT DONE, stop and tell the user. Web tasks that don't need the user's own logins go to the sandbox "
+    "or NOT DONE, stop and tell the user."
+)
+SYSTEM_PROMPT = VOICE_PROMPT + DESKTOP_PROMPT.format(tools="mcp__desktop tools", screenshot="screenshot and Read it") + (
+    " Web tasks that don't need the user's own logins go to the sandbox "
     "(mcp__cua-desk tools), not the real desktop: open a browser there with sandbox_open_browser using a fresh "
     "session label (not \"browse\")."
 )
 MCP_CONFIG = json.dumps({"mcpServers": {"desktop": {"command": sys.executable, "args": [str(HERE / "desktop_mcp.py")]}}})
 YES = re.compile(r"\b(yes|yeah|yep|yup|sure|do it|go ahead|confirm(ed)?|okay|ok|please do|affirmative)\b", re.I)
 NO = re.compile(r"\b(no|nope|stop|cancel|don'?t|do not|abort|wait|never|negative)\b", re.I)
+if BACKEND != "claude":  # smaller models misjudge more often: confirm every click and keystroke by default
+    os.environ.setdefault("JARVIS_CONFIRM", "all")
 CHILD_ENV = {**os.environ, "JARVIS_CHILD": "1"}  # marks every process --stop may kill
 
 SCREEN_WORDS = re.compile(r"\b(where|this|that|screen|click|button|show me|see|look|window|tab|icon|menu)\b", re.I)
 SCREEN_PROMPT = (
-    "A screenshot of my screen is at {path}, 1280px wide. Read it. If I ask where something is, "
+    "{shot} If I ask where something is, "
     "answer in one sentence and end with [point X Y label] in that picture's pixels, where label "
     "is 2-4 words naming the thing.\n\n"
 )
@@ -413,14 +429,14 @@ def screenshot():
 
 # Three tiers, picked per request (no extra AI call):
 #   local  - instant, no AI: time, date, arithmetic, volume, brightness, open an app, workspaces
-#   fast   - Haiku, kept warm, no tools: questions and chat (~1 s)
-#   smart  - your default model, kept warm, with desktop/sandbox/Calendar/Gmail tools
+#   fast   - a small model, kept warm, no tools: questions and chat (~1 s)
+#   smart  - your default model, kept warm, with the desktop tools (and, with Claude, your other MCP servers)
 # Warm = one long-running `claude -p --input-format stream-json` per tier, so the ~4-5 s
 # start-up of the CLI is paid once instead of on every request.
 FAST_MODEL = os.environ.get("JARVIS_FAST_MODEL", "haiku")
 SMART_MODEL = os.environ.get("JARVIS_SMART_MODEL", "")  # empty = your Claude Code default
 NEED_TOOLS = "NEED_TOOLS"
-FAST_PROMPT = SYSTEM_PROMPT.split(" You can see and control")[0] + (
+FAST_PROMPT = VOICE_PROMPT + (
     " You have no tools in this mode. If answering needs the user's computer, screen, apps, files, calendar, "
     "email, the web or anything current (news, weather, prices), reply with exactly NEED_TOOLS and nothing else.")
 SMART_WORDS = re.compile(
@@ -471,7 +487,7 @@ class WarmClaude:
             self.p.kill()
         self.p = None
 
-    def ask(self, text, timeout=600):
+    def ask(self, text, image=None, timeout=600):  # image: unused, the prompt names the file to Read
         """Reply text, or None if the process was stopped (--stop) mid-answer."""
         with self.lock:
             if self.p and time.time() - self.last > IDLE_RESET:
@@ -502,10 +518,26 @@ class WarmClaude:
             return "Sorry, Claude stopped unexpectedly."
 
 
+def api_tiers():
+    from api_model import ApiModel, DesktopTools
+    common = dict(base=API_BASE, key=API_KEY, params=json.loads(API_PARAMS), vision=API_VISION, stop_file=STOP_FILE,
+                  idle_reset=IDLE_RESET)
+    smart = SMART_MODEL or API_MODEL
+    # one model for both tiers unless told otherwise, so a local GPU doesn't have to hold two
+    fast = os.environ.get("JARVIS_FAST_MODEL") or smart
+    tools = DesktopTools([sys.executable, str(HERE / "desktop_mcp.py")], CHILD_ENV)
+    prompt = VOICE_PROMPT + DESKTOP_PROMPT.format(tools="tools", screenshot="screenshot")
+    return ApiModel("fast", fast, FAST_PROMPT, **common), ApiModel("smart", smart, prompt, tools=tools, **common)
+
+
 FAST = WarmClaude("fast", ["--model", FAST_MODEL, "--strict-mcp-config", "--append-system-prompt", FAST_PROMPT])
 SMART = WarmClaude("smart", [*(["--model", SMART_MODEL] if SMART_MODEL else []), "--append-system-prompt",
                              SYSTEM_PROMPT, "--mcp-config", MCP_CONFIG, "--allowedTools", "mcp__desktop__*",
                              "mcp__cua-desk__*", *CLAUDE_EXTRA])
+if BACKEND == "api":
+    FAST, SMART = api_tiers()
+elif BACKEND != "claude":
+    sys.exit(f"JARVIS_BACKEND must be claude or api, not {BACKEND!r}")
 _history = []  # recent (you, jarvis) turns, shared so switching tiers keeps the thread
 
 
@@ -518,11 +550,11 @@ def _with_context(tier, text):
     return f"(Earlier in this conversation. {ctx})\n\n{text}"
 
 
-def ask_claude(text, smart=None):
+def ask_model(text, smart=None, image=None):
     """Route to the fast or smart tier. Returns (reply or None if stopped, tier name)."""
     tier = SMART if (smart or (smart is None and SMART_WORDS.search(text))) else FAST
     t = time.time()
-    reply = tier.ask(_with_context(tier, text))
+    reply = tier.ask(_with_context(tier, text), image=image)
     if tier is FAST and reply and reply.strip().strip(".") == NEED_TOOLS:
         tier = SMART
         reply = tier.ask(_with_context(tier, text))
@@ -587,7 +619,7 @@ def _launch(name):
 
 
 def local_command(text):
-    """Instant answers for simple commands. Returns the spoken reply, or None to ask Claude."""
+    """Instant answers for simple commands. Returns the spoken reply, or None to ask the model."""
     t = re.sub(r"^\W*(hey )?jarvis\W*", "", text.strip(), flags=re.I).strip()
     low = t.lower().rstrip(".?! ")
     low = re.sub(r"^(please |can you |could you |hey |ok |okay )+", "", low)
@@ -829,7 +861,7 @@ class Jarvis:
         notify("⏹ Stopped")
         speak("Stopped.")
 
-        def rewarm():  # --stop killed the warm Claude processes too; start fresh ones in the background
+        def rewarm():  # --stop killed the warm model processes too; start fresh ones in the background
             time.sleep(1.5)
             for tier in (FAST, SMART):
                 tier.warm()
@@ -847,8 +879,12 @@ class Jarvis:
             _history.append((text, reply, "local"))
         else:
             shot = screenshot() if SCREEN_WORDS.search(text) else None
-            prompt = SCREEN_PROMPT.format(path=shot[1]) + text if shot else text
-            reply, _ = ask_claude(prompt, smart=True if shot else None)
+            if shot and BACKEND == "api" and not API_VISION:
+                shot = None  # the model can't look at it
+            where = f"A screenshot of my screen is at {shot[1]}, 1280px wide. Read it." if shot and BACKEND == "claude" \
+                else "The picture is a screenshot of my screen, 1280px wide."
+            prompt = SCREEN_PROMPT.format(shot=where) + text if shot else text
+            reply, _ = ask_model(prompt, smart=True if shot else None, image=shot[1] if shot else None)
         if reply is None:  # panic-stopped
             ev.emit(state="idle")
             return False
@@ -959,7 +995,7 @@ class Jarvis:
         if ensure_aec():
             print("[jarvis] echo cancellation on: you can talk over Jarvis", flush=True)
         whisper()  # preload so the first answer is fast
-        for tier in (FAST, SMART):  # pay Claude Code's start-up now, not on the first question
+        for tier in (FAST, SMART):  # pay the start-up time now, not on the first question
             threading.Thread(target=tier.warm, daemon=True).start()
         if TTS == "kokoro":
             try:
