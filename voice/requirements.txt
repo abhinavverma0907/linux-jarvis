@@ -1,0 +1,17 @@
+# openwakeword is installed separately with --no-deps (see README): its tflite dependency has no
+# Python 3.12 wheel, and Jarvis uses the ONNX runtime instead. scipy, scikit-learn, requests and tqdm
+# are here on its behalf.
+faster-whisper==1.2.1
+kokoro-onnx==0.6.1
+piper-tts==1.9.2
+sounddevice==0.5.6
+numpy==2.5.5
+onnxruntime==1.32.0
+mcp==2.4.0
+scipy==1.18.1
+scikit-learn==1.10.0
+requests==2.34.2
+tqdm==4.70.2
+# Whisper on an NVIDIA GPU, without a system-wide CUDA install
+nvidia-cublas-cu12==12.9.3.13
+nvidia-cudnn-cu12==9.29.0.40

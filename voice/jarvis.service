@@ -1,0 +1,14 @@
+[Unit]
+Description=Jarvis voice assistant (wake word "hey jarvis")
+After=pipewire.service pipewire-pulse.service graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=@JARVIS_DIR@/voice/.venv/bin/python @JARVIS_DIR@/voice/jarvis.py --wake
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+# Environment=JARVIS_KOKORO_VOICE=af_bella
+
+[Install]
+WantedBy=graphical-session.target

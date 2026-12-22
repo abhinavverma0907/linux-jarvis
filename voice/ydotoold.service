@@ -1,0 +1,11 @@
+[Unit]
+Description=ydotoold (virtual input device for Jarvis desktop control)
+Documentation=man:ydotoold(8)
+
+[Service]
+# needs /dev/uinput writable by your user (udev rule: group input, mode 0660)
+ExecStart=/usr/bin/ydotoold --socket-path=%t/.ydotool_socket --socket-own=%U:%G
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

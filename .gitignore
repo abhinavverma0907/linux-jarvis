@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+
+# downloaded models (hundreds of MB, own licences)
+voice/models/
+
+# private: screenshots and the log of desktop actions
+voice/tmp/
+*.log
+
+*.bak*
