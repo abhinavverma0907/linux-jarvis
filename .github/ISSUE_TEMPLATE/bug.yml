@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: "Check [troubleshooting](../blob/main/docs/troubleshooting.md) first. For security problems, use the Security tab instead."
+      value: "Check [troubleshooting](https://github.com/abhinavverma0907/linux-jarvis/blob/main/docs/troubleshooting.md) first. For security problems, use the Security tab instead."
   - type: textarea
     id: what
     attributes:
